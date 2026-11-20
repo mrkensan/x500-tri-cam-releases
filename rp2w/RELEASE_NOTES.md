@@ -6,6 +6,29 @@
 > Current lifecycle/signaling guidance is in `../docs/kb2040_flashing_guide.md`.
 > Documentation reconciliation does not update or recertify these binaries.
 
+## Release r133 (Milepost, 2026-11-20: bench only, **not for the field**; `latest` stays r99)
+
+- **Release Tag:** `r133`
+- **Git Commit:** `4ea146a` (`main`, clean tree; daemon tag `r133-4ea146a`)
+- **Build Timestamp:** `2026-11-20T19:26:20Z`
+- **Overlay:** `rp2w/releases/r133/x500.apkovl.tar.gz` (`usercfg.txt` adds `dtparam=i2c_arm_baudrate=100000`;
+  `cmdline.txt` unchanged)
+- **Overlay SHA-256:** `415e889152f469a39d8dc5160e60f3c373b9c9f13fe11519062c447ca08c0a5f`
+- **Works with:** KB2040 r299 **only** (mailbox v2: no compatibility with a v1 KB2040)
+- **Status:** a development milepost. Test pilots keep KB2040 r201 + RP2W r99.
+
+### Summary of Changes (since r125)
+- **Mailbox v2 on the node (KB2040 design D60):** every grant and command checked (CRC, owner, sequence) before it acts,
+  a retried command never repeats its effect, the answer checked again before it is written; the I2C clock (100 kHz)
+  set in `usercfg.txt` and logged.
+- **Status from the node's actual state:** the imagery mounted (the mount table); the images synced (none queued, none
+  written since the last completed sync); the card not cleanly unmounted before this boot (its exFAT dirty flag, read
+  before the mount); SD unusable / slow / low capacity (the capacity read only while mounted).
+- **The orderly halt unmounts the imagery last**, so the KB2040 waits for the real unmount; a failed unmount is reported.
+- **The node's ERROR and CRITICAL messages reach the ground station** (queued, repeats suppressed).
+- Bench on exactly this overlay with KB2040 r299 (KB2040 `reports/bench-d60-20261119/README.md`): the post-flight run
+  265/265, MB1 15/15, end to end 34/34.
+
 ## Release r125 (Milepost, 2026-11-19: bench only, **not for the field**; `latest` stays r99)
 
 - **Release Tag:** `r125`

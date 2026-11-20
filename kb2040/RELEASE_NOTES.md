@@ -1,5 +1,30 @@
 # KB2040 Orchestrator Firmware - Release Notes
 
+## Release r299 (Milepost, 2026-11-20: bench only, **not for the field**; `latest` stays r201)
+
+- **Release Tag:** `r299`
+- **Git Commit:** `d59eefe` (`main`, clean tree)
+- **Build Timestamp:** `2026-11-20T19:26:20Z`
+- **Target Hardware:** Adafruit KB2040 (Raspberry Pi RP2040 Dual ARM Cortex-M0+)
+- **Firmware Binary:** `kb2040/releases/r299/tri_cam_kb2040.uf2`
+- **Binary SHA-256:** `6e64495a8cbcea39d0a267836f3f5ec54105e10f1222f7a8fe13cd370646dafe`
+- **Carries:** Plan Loader build 5 (unchanged since r280)
+- **Works with:** RP2W r133 **only** (mailbox v2: no compatibility with v1 nodes)
+- **Status:** a development milepost. Test pilots keep KB2040 r201 + RP2W r99.
+
+### Summary of Changes (since r280)
+- **Mailbox v2 (design D60):** a 512-byte map with two-byte register addresses; every grant and every answer carries a
+  CRC and a sequence number, so an I2C fault becomes a retry, never a wrong action; one queue per node (END_SURVEY's
+  commands are no longer dropped); the KB2040's own I2C slave interrupt handler, in RAM.
+- **END_SURVEY and every disarm sync the cards;** `Tri-Cam: Imagery synced` once all nodes report their images synced.
+- **The halt waits for each node's imagery to be unmounted** (its actual mount state), not for a flag.
+- **New texts:** `Imagery not mounted (<role>)`, `SD unusable`, `SD low capacity`, `Mailbox errors / recovered
+  (<role>)`, `<role> card unclean: refresh w/ sd-prep` (the card was not cleanly unmounted before the node's boot),
+  and the nodes' own ERROR and CRITICAL messages (`Tri-Cam: <role> <text>`).
+- Bench on exactly this build with RP2W r133 (`reports/bench-d60-20261119/README.md` in the KB2040 repository): the
+  post-flight run 265/265, MB1 15/15, end to end 34/34; on r286 + r128 (the same mailbox): plan interface 115/115,
+  arming gate 20/20, exposure 47/47, the RP2W battery.
+
 ## Release r280 (Milepost, 2026-11-19: bench only, **not for the field**; `latest` stays r201)
 
 - **Release Tag:** `r280`
