@@ -156,18 +156,18 @@
    "iso": 0
   },
   {
-   "name": "max-exposure-iso2200",
+   "name": "max-exposure-iso1000",
    "fields": {
-    "exposure_lines": 362,
-    "iso_step": 44,
+    "exposure_lines": 72,
+    "iso_step": 20,
     "bounds": 1,
     "channel": 0
    },
-   "word": 2152810,
-   "word_hex": "20D96A",
-   "param2": 2152810.0,
-   "exposure_us": 10003.7,
-   "iso": 2200
+   "word": 5285960,
+   "word_hex": "50A848",
+   "param2": 5285960.0,
+   "exposure_us": 1989.7,
+   "iso": 1000
   }
  ],
  "word_invalid": [
@@ -214,7 +214,17 @@
   {
    "kind": "sensor",
    "word": 8651265,
-   "why": "ISO step 1 is not allowed (0 or 2..44); valid check, illegal value"
+   "why": "ISO step 1 is not allowed (0 or 2..20); valid check, illegal value"
+  },
+  {
+   "kind": "sensor",
+   "word": 10955300,
+   "why": "ISO step 21 is above the limit (ISO 1000); valid check, illegal value"
+  },
+  {
+   "kind": "sensor",
+   "word": 2035785,
+   "why": "exposure 73 lines is above the limit (1/500 s); valid check, illegal value"
   }
  ],
  "header": {
@@ -409,8 +419,8 @@
     800
    ],
    [
-    44,
-    2200
+    20,
+    1000
    ]
   ]
  }

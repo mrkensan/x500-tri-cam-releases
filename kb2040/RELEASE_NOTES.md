@@ -1,54 +1,36 @@
 # KB2040 Orchestrator Firmware - Release Notes
 
-## Release r299 (Milepost, 2026-11-20: bench only, **not for the field**; `latest` stays r201)
+## Release r453 (`Release_261127`, 2026-11-27)
 
-- **Release Tag:** `r299`
-- **Git Commit:** `d59eefe` (`main`, clean tree)
-- **Build Timestamp:** `2026-11-20T19:26:20Z`
+- **Release Tag:** `r453` (release `Release_261127`)
+- **Git Commit:** `de506c1` (`main`, clean tree)
+- **Build Timestamp:** `2026-11-26T07:30:47Z`
 - **Target Hardware:** Adafruit KB2040 (Raspberry Pi RP2040 Dual ARM Cortex-M0+)
-- **Firmware Binary:** `kb2040/releases/r299/tri_cam_kb2040.uf2`
-- **Binary SHA-256:** `6e64495a8cbcea39d0a267836f3f5ec54105e10f1222f7a8fe13cd370646dafe`
-- **Carries:** Plan Loader build 5 (unchanged since r280)
-- **Works with:** RP2W r133 **only** (mailbox v2: no compatibility with v1 nodes)
-- **Status:** a development milepost. Test pilots keep KB2040 r201 + RP2W r99.
-
-### Summary of Changes (since r280)
-- **Mailbox v2 (design D60):** a 512-byte map with two-byte register addresses; every grant and every answer carries a
-  CRC and a sequence number, so an I2C fault becomes a retry, never a wrong action; one queue per node (END_SURVEY's
-  commands are no longer dropped); the KB2040's own I2C slave interrupt handler, in RAM.
-- **END_SURVEY and every disarm sync the cards;** `Tri-Cam: Imagery synced` once all nodes report their images synced.
-- **The halt waits for each node's imagery to be unmounted** (its actual mount state), not for a flag.
-- **New texts:** `Imagery not mounted (<role>)`, `SD unusable`, `SD low capacity`, `Mailbox errors / recovered
-  (<role>)`, `<role> card unclean: refresh w/ sd-prep` (the card was not cleanly unmounted before the node's boot),
-  and the nodes' own ERROR and CRITICAL messages (`Tri-Cam: <role> <text>`).
-- Bench on exactly this build with RP2W r133 (`reports/bench-d60-20261119/README.md` in the KB2040 repository): the
-  post-flight run 265/265, MB1 15/15, end to end 34/34; on r286 + r128 (the same mailbox): plan interface 115/115,
-  arming gate 20/20, exposure 47/47, the RP2W battery.
-
-## Release r280 (Milepost, 2026-11-19: bench only, **not for the field**; `latest` stays r201)
-
-- **Release Tag:** `r280`
-- **Git Commit:** `36d5266` (`main`, clean tree)
-- **Build Timestamp:** `2026-11-19T09:00:43Z`
-- **Target Hardware:** Adafruit KB2040 (Raspberry Pi RP2040 Dual ARM Cortex-M0+)
-- **Firmware Binary:** `kb2040/releases/r280/tri_cam_kb2040.uf2`
-- **Binary SHA-256:** `ac9b1358945aa6443a7327f54b19f2f8f6126e3285165ebbd311ab067b551eb1`
-- **Carries:** Plan Loader build 5 (installed on the flight controller by the Tri-Cam itself, one FC restart)
-- **Works with:** RP2W r125 **only**
-- **Status:** a development milepost recorded before mailbox v2. Test pilots keep KB2040 r201 + RP2W r99.
+- **Firmware Binary:** `kb2040/releases/r453/tri_cam_kb2040.uf2`
+- **Binary SHA-256:** `0b921894e1c6e42aef0aff67191a5e010426b4067ad24269739dea5e7bc882b3`
+- **Carries:** Plan Loader build 8 (CRC `07348524`, 36,480 bytes), installed on the flight controller by itself
+- **Works with:** RP2W r217 **only** (all three cards re-prepared); Image Pipeline r20
+- **Tester notes:** [`../RELEASE_261127.md`](../RELEASE_261127.md)
 
 ### Summary of Changes (since r201)
-- **The post-flight lifecycle (design D57):** a disarm after a flight halts the nodes in order (the pause, PREPARE:
-  each node unmounts its imagery, then SHDN); the unit is retired until a plan upload restarts it (`TC_RESTART`, Plan
-  Loader build 5) or a power cycle; LED patterns for the halt and its outcome; a lost FC link while armed is treated
-  as a crash; restarts follow a persistent record.
-- **The halt waits for every node seen operating since arming (issue B, B2):** a node that misses a grant or restarts
-  is still waited for, gets PREPARE at its announce, and is named if it never reports READY (`Halt unconfirmed`).
-- **The mailbox slave's handler runs from RAM (D58):** fixes the nodes' intermittent I2C read failures and refused
-  grants (MB1: none in 15 min under a console flood).
-- Plan Loader build 5: the retired gate text, the End rule (`PLAN ERROR (NO_END)`).
-- Bench on exactly this build with RP2W r125 (`reports/bench-d57-s6-20261118/README.md` in the KB2040 repository):
-  the post-flight run 264/264, plan interface 115/115, end to end 34/34, arming gate 24/24, exposure 47/47, MB1 15/15.
+- **GNSS time is required:** the cameras start only once the Tri-Cam has GNSS time (the airframe LED steps red,
+  green, blue while it waits; `Tri-Cam: Awaiting GNSS time`, `Tri-Cam: GNSS time acquired`); arming is blocked until
+  then (`not ready: no GNSS time`); an override flight without it takes no images. A missing or unreadable GNSS
+  stream is reported (`Tri-Cam: No GNSS data`, `Tri-Cam: GNSS UART Data Error`, `Tri-Cam: GNSS data restored`).
+- **The automatic halt after a flight:** a disarm after a flight halts the cameras (`Tri-Cam: Flight over; halting
+  nodes`, then `Tri-Cam: All Pis Halted - Safe to Eject SD`, solid blue); the unit stays retired until a power cycle
+  or a plan upload. QGroundControl's Shutdown and Wake commands are gone. Arming needs the flight controller's landed
+  state.
+- **Exposure:** limits 1/500 s and ISO 1000 (may still change); every camera confirms a new exposure before the next
+  photo; `Tri-Cam: <camera> exposure not applied`; with a plan loaded the ground station's settings are refused until
+  arming (`refused (PLAN_LOADED)`).
+- **The lens cap check on the pad:** `Tri-Cam: Check Lens Cap (<camera>)` / `Lens Cap removed`, the amber LED.
+- **Plans (Plan Loader build 8):** a survey must End before the final navigation item (`PLAN ERROR (NO_END)`); the
+  exposure limits.
+- **Photos:** at most 9999 per sortie (`Tri-Cam: Max photo count, <n> dropped`); a camera's missed photos reported
+  (`Missed <n> shots`).
+- **Cards and cameras reported:** `card unclean: refresh w/ sd-prep`, `Imagery synced`, `Imagery not mounted`, `SD
+  unusable`, `SD low capacity`, `camera not streaming`, `Mailbox errors` / `recovered`, and the cameras' own errors.
 
 ## Release r201 (Test release update, 2026-11-16)
 

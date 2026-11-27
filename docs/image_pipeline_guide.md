@@ -2,10 +2,8 @@
 
 This guide describes how to use the host-side Image Pipeline utilities to offload, organize, and convert raw `.byr` photogrammetry datasets captured by the GCC X500 Tri-Cam system.
 
-The directory/verification examples describe the reconciled target workflow.
-Current distributed scripts have not been certified against the new contracts;
-see [implementation status](../../Tri-Cam%20Module/IMPLEMENTATION_STATUS.md)
-and the [processing spec](../../Image%20Pipeline/docs/IMAGE_PIPELINE_ARCHITECTURE_PLAN.md).
+This guide covers Image Pipeline r20 (Linux x86-64 only), for the image files of the release `Release_261127`
+(RP2W r217 with KB2040 r453).
 
 ---
 
@@ -55,9 +53,9 @@ python3 image_pipeline/tools/de_enroll_triad.py --wizard --dest /path/to/project
    triads. Missing capture indices remain gaps. Reinserted/no-new-data cards do
    not advance the channel count; interrupted copies can resume after verification.
 
-The target receipt workflow verifies hashes/readback, commits host evidence
-before card markers and blocks normal wiping of unreadable/unverified media.
-Keep verified originals immutable; processing/PPK uses working copies.
+The offload says so, and ends with exit status 1, when it leaves anything on a card (for example two missions in one
+sortie folder): do not wipe that card; `de_enroll_triad.py --mission <full UUID>` offloads the one left behind. Keep
+verified originals immutable; processing/PPK uses working copies.
 
 ### Single-Card / Scripted Ingest:
 If copying a single mounted partition manually:
@@ -83,12 +81,15 @@ python3 image_pipeline/tools/byr_pipeline.py \
 ```
 
 ### Outputs Produced:
-- **`dng/` Directory:** Standard Adobe DNG v1.4 RAW files with embedded EXIF, GPS coordinates, camera serial numbers, and exposure parameters. Ready for import into Pix4D, Agisoft Metashape, or RealityCapture.
+- **`dng/` Directory:** Standard Adobe DNG v1.4 RAW files with embedded EXIF, GPS coordinates (only for frames with a GNSS fix), camera serial numbers, and exposure parameters. Ready for import into Pix4D, Agisoft Metashape, or RealityCapture.
 - **`jpg/` Directory:** Processed JPEGs with matching identity/geotags. Both
-  products use the agreed symmetric even crop; originals retain full raw size.
+  products use one crop for the whole run, all three cameras: every image has the same size (4056 x 3028 at
+  1/1000 s, 4056 x 2956 when a frame was exposed at 1/500 s); the run prints the crop and the frame that set it.
+  Originals retain full raw size.
 
-Normal conversion requires canonical header v2 and its explicit sortie/validity
-fields. It must not replicate missing rows or silently process earlier layouts.
+A frame without the sensor data the crop and the photo time need is refused, not guessed at: the run then ends with
+exit status 1 and `pipeline_run.json` lists the frame and the reason. Images of the previous firmware (RP2W r99 and
+earlier) carry a photo time that can be wrong by up to 1 s and a wrong GPS week; they are not corrected.
 
 ### Useful Pipeline Options:
 - `--auto-ev`: Enables automatic midtone centering and dynamic exposure compensation across variable lighting.

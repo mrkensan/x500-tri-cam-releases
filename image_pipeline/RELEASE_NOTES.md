@@ -1,5 +1,31 @@
 # Image Pipeline Tools - Release Notes
 
+## Release r20 (`Release_261127`, 2026-11-27)
+
+- **Release Tag:** `r20` (release `Release_261127`)
+- **Git Commit:** `0526f48`
+- **Build Timestamp:** `2026-11-27T09:32:46Z`
+- **Target Systems:** Host Processing Workstations (Linux x86_64: `lib/libdpcm.so` is a Linux x86-64 build)
+- **Primary Modules:** Ingestion, Triad De-Enrollment, and Bayer RAW12 Processing
+- **DPCM Accelerator SHA-256:** `24002972fce706dcab41f403c260cc403b133b8aec2e3af5223e9285bcba4395`
+- **Works with:** the image files of RP2W r217 (with KB2040 r453)
+- **Tester notes:** [`../RELEASE_261127.md`](../RELEASE_261127.md)
+
+### Summary of Changes (since r4)
+- Images from this release: the photo time with its milliseconds; GPS tags only on frames with a GNSS fix (frames
+  without one carry none and are counted at the end of the run).
+- One crop for the whole run, all three cameras: every image has the same size (4056 x 3028 at 1/1000 s, 4056 x 2956
+  when a frame was exposed at 1/500 s); the run prints the crop and the frame that set it.
+- ODM reads the right focal ratio (0.827; before: its 0.85 fallback).
+- A frame without the sensor data the crop and the photo time need is refused, not guessed at; the run then ends with
+  exit status 1 and `pipeline_run.json` lists the frame and the reason. `tricam_ingest.py` keeps sorties apart.
+- The offload wizard's "run the pipeline now" works from any directory.
+- The offload says so, and ends with exit status 1, when it leaves anything on a card (for example two missions in one
+  sortie folder): do not wipe that card; `de_enroll_triad.py --mission <full UUID>` offloads the one left behind.
+- Images of the previous firmware (RP2W r99 and earlier) carry a photo time that can be wrong by up to 1 s and a wrong
+  GPS week; they are not corrected.
+- Linux x86-64 only.
+
 ## Release r4 (Current Production)
 
 - **Release Tag:** `r4`

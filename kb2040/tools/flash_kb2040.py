@@ -28,11 +28,8 @@ def find_serial_port():
     ports = [p for p in glob.glob(f"/dev/serial/by-id/*{KB2040_SERIAL_ID}*") if "Gadget" not in p]
     if ports:
         return ports[0]
-    # Check for any Raspberry Pi Pico / RP2040 device, strictly excluding the Linux USB Gadget & SparkFun tester
-    pico_ports = [
-        p for p in glob.glob("/dev/serial/by-id/*Pico*")
-        if "Gadget" not in p and "E464CC71435B1F22" not in p
-    ]
+    # Check for any Raspberry Pi Pico / RP2040 device, strictly excluding the Linux USB Gadget
+    pico_ports = [p for p in glob.glob("/dev/serial/by-id/*Pico*") if "Gadget" not in p]
     if pico_ports:
         return pico_ports[0]
     return None

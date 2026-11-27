@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from typing import List, Optional, Tuple
 
 # BEGIN GENERATED (build_kit.py from the Tri-Cam plan rules; do not edit by hand)
-PLAN_LOADER_BUILD = 5
+PLAN_LOADER_BUILD = 8
 RULES_VERSION = 1
 PROTOCOL_VERSION = 1
 MAGIC = 0x54
@@ -33,7 +33,8 @@ MIN_PHOTO_SPACING_S = 0.25
 AEC_CAL_MIN_FRAMES = 4
 AEC_CAL_DEFAULT_FRAMES = 8
 EXPOSURE_LINE_US = 27.6345238
-EXPOSURE_MAX_LINES = 362
+EXPOSURE_MAX_LINES = 72
+ISO_STEP_MAX = 20
 CHECK1 = (4, 3, 15, 20)   # Series word: check width, polynomial, initial value, data bits
 CHECK2 = (6, 3, 63, 18)   # Sensor word
 S_HEADER, S_UUID_A, S_UUID_B, S_SERIES, S_SENSOR, S_CHECK = 1, 2, 3, 4, 5, 6
@@ -198,13 +199,13 @@ class SeriesConfig:
 class SensorConfig:
     """The Sensor Config word (#531 p1 = 2, and the header's Sensor stanzas). Fields are raw codes."""
     exposure_lines: int = 0    # 0 no change, 1..EXPOSURE_MAX_LINES sensor lines
-    iso_step: int = 0          # 0 no change, 2..44 -> ISO = 50*step (100..2200)
+    iso_step: int = 0          # 0 no change, 2..ISO_STEP_MAX -> ISO = 50*step (100..1000)
     bounds: int = 0            # 0 fixed values, 1 AEC bounds (longest exposure, highest ISO)
     channel: int = 3           # 0..2 one camera, 3 all
 
     def validate(self):
         if not 0 <= self.exposure_lines <= EXPOSURE_MAX_LINES: raise WordError(f"exposure_lines 0..{EXPOSURE_MAX_LINES}")
-        if self.iso_step != 0 and not 2 <= self.iso_step <= 44: raise WordError("iso_step 0 or 2..44")
+        if self.iso_step != 0 and not 2 <= self.iso_step <= ISO_STEP_MAX: raise WordError(f"iso_step 0 or 2..{ISO_STEP_MAX}")
         if self.bounds not in (0, 1): raise WordError("bounds 0/1")
         if not 0 <= self.channel <= 3: raise WordError("channel 0..3")
 

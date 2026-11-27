@@ -23,7 +23,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from lib.byr_reader import BYRFile, BYR_TOTAL_FILE_BYTES
+from lib.byr_reader import BYRFile, plan_run
 from lib.byr_to_dng import convert_byr_to_dng
 from lib.dng_to_jpg import convert_dng_to_jpg
 from lib.image_metrics import evaluate_bayer_metrics, ImageQualityMetrics
@@ -35,17 +35,9 @@ def _worker_process(args_tuple):
                               auto_ev=auto_ev, manual_ev=manual_ev, denoise=denoise, contrast=contrast, crop_rows=crop)
 
 
-def run_crop_rows(byr_files: List[str]) -> dict:
-    """One crop per camera for the whole run (IMAGE_PIPELINE_ARCHITECTURE_PLAN): the largest any of its frames needs,
-    so every image of a camera has the same size. Header-only reads."""
-    crops = {}
-    for f in byr_files:
-        try:
-            h = BYRFile(f).header
-        except Exception:
-            continue
-        crops[h.node_role] = max(crops.get(h.node_role, 0), h.crop_rows)
-    return crops
+def print_plan(plan) -> None:
+    for is_warning, line in plan.report():
+        print(line, file=sys.stderr if is_warning else sys.stdout)
 
 
 def process_single_byr(byr_path: str, dng_dir: str, jpg_dir: str, 
@@ -54,15 +46,15 @@ def process_single_byr(byr_path: str, dng_dir: str, jpg_dir: str,
                        denoise: bool = False, contrast: float = 1.0, crop_rows: Optional[int] = None) -> dict:
     """
     Processes a single .byr file into both DNG and JPEG outputs with optional auto-gain/EV normalization.
-    crop_rows: rows cropped at the top and bottom (None: from the header; see run_crop_rows).
+    crop_rows: rows cropped at the top and bottom (None: this frame's own; a run passes plan_run's one value).
     """
     t0 = time.perf_counter()
     byr = BYRFile(byr_path)
+    byr.require_processable()
     hdr = byr.header
     pixels = byr.read_pixels()
     c = hdr.crop_rows if crop_rows is None else crop_rows
-    if c:
-        pixels = pixels[c:pixels.shape[0] - c]       # metrics on the useful field only
+    pixels = pixels[c:pixels.shape[0] - c]           # metrics on the useful field only
 
     # Compute Image Quality Metrics (IQM)
     iqm = evaluate_bayer_metrics(pixels)
@@ -98,11 +90,14 @@ def process_single_byr(byr_path: str, dng_dir: str, jpg_dir: str,
 
     return {
         "file": os.path.basename(byr_path),
+        "path": byr_path,
         "role": hdr.node_role,
         "seq": hdr.seq,
+        "has_position": hdr.has_position,
         "lat": hdr.best_latitude,
         "lon": hdr.best_longitude,
         "alt": hdr.best_altitude,
+        "size": [pixels.shape[1], pixels.shape[0]],
         "dng_path": out_dng_path,
         "jpg_path": out_jpg_path,
         "dng_size_mb": os.path.getsize(out_dng_path) / (1024 * 1024),
@@ -141,7 +136,7 @@ def run_pipeline(input_path: str, output_base: str, limit: int = None,
     if limit and limit > 0:
         byr_files = byr_files[:limit]
 
-    crops = run_crop_rows(byr_files)
+    plan = plan_run(byr_files)
 
     dng_dir = os.path.join(output_base, "dng")
     jpg_dir = os.path.join(output_base, "jpg")
@@ -160,19 +155,18 @@ def run_pipeline(input_path: str, output_base: str, limit: int = None,
     print(f"Auto-Gain / EV Adjustment  : {ev_mode_str}")
     print(f"Despeckle / Noise Reduction: {denoise_str}")
     print(f"Contrast Tone Multiplier   : {contrast:.2f}")
-    print(f"Rows cropped top/bottom    : {', '.join(f'{r} {c}' for r, c in sorted(crops.items())) or 'none'}"
-          " (over-exposed rows of triggered capture, header v2)")
-    print(f"Parallel Workers           : {workers}\n")
+    print(f"Parallel Workers           : {workers}")
+    print_plan(plan)
+    print()
 
     results = []
+    failed = {}
+    todo = plan.accepted
     t_start = time.perf_counter()
 
-    if workers > 1 and len(byr_files) > 1:
-        tasks = [
-            (f, dng_dir, jpg_dir, quality, cfa, wb_mode, auto_ev, manual_ev, denoise, contrast,
-             crops.get(BYRFile(f).header.node_role))
-            for f in byr_files
-        ]
+    if workers > 1 and len(todo) > 1:
+        tasks = [(f, dng_dir, jpg_dir, quality, cfa, wb_mode, auto_ev, manual_ev, denoise, contrast, plan.crop_rows)
+                 for f in todo]
         with ProcessPoolExecutor(max_workers=workers) as executor:
             futures = {executor.submit(_worker_process, t): t[0] for t in tasks}
             for i, future in enumerate(as_completed(futures), 1):
@@ -182,25 +176,49 @@ def run_pipeline(input_path: str, output_base: str, limit: int = None,
                     results.append(res)
                     iqm = res["iqm"]
                     ev_info = f" | EV:{res['ev_applied']:+.2f}" if res["ev_applied"] is not None else ""
-                    print(f"[{i}/{len(byr_files)}] {res['role']} Seq={res['seq']:09d} ({res['total_ms']:.0f} ms{ev_info}) -> {os.path.basename(res['jpg_path'])}")
+                    print(f"[{i}/{len(todo)}] {res['role']} Seq={res['seq']:04d} ({res['total_ms']:.0f} ms{ev_info}) -> {os.path.basename(res['jpg_path'])}")
                 except Exception as e:
-                    print(f"[{i}/{len(byr_files)}] [FAIL] {os.path.basename(byr_f)}: {e}", file=sys.stderr)
+                    failed[byr_f] = str(e)
+                    print(f"[{i}/{len(todo)}] [FAIL] {os.path.basename(byr_f)}: {e}", file=sys.stderr)
     else:
-        for i, byr_file in enumerate(byr_files, 1):
-            print(f"[{i}/{len(byr_files)}] Processing {os.path.basename(byr_file)}...")
+        for i, byr_file in enumerate(todo, 1):
+            print(f"[{i}/{len(todo)}] Processing {os.path.basename(byr_file)}...")
             try:
                 res = process_single_byr(byr_file, dng_dir, jpg_dir, quality=quality, cfa=cfa, wb_mode=wb_mode,
                                          auto_ev=auto_ev, manual_ev=manual_ev, denoise=denoise, contrast=contrast,
-                                         crop_rows=crops.get(BYRFile(byr_file).header.node_role))
+                                         crop_rows=plan.crop_rows)
                 results.append(res)
                 iqm = res["iqm"]
-                print(f"      Role={res['role']} Seq={res['seq']:09d} GPS=({res['lat']:.6f}, {res['lon']:.6f}, {res['alt']:.1f}m)")
+                gps = f"({res['lat']:.6f}, {res['lon']:.6f}, {res['alt']:.1f}m)" if res["has_position"] else "none (no fix)"
+                print(f"      Role={res['role']} Seq={res['seq']:04d} GPS={gps}")
                 print(f"      [IQM] Mean={iqm['mean_dn']:.1f} Median={iqm['median_dn']:.1f} DN | Clipped High={iqm['highlight_clip_pct']:.2f}% Low={iqm['shadow_clip_pct']:.2f}% | Status={iqm['exposure_status']}")
                 if res["ev_applied"] is not None:
                     print(f"      [Auto-EV] Applied {res['ev_applied']:+.2f} EV ({res['gain_applied']:.2f}x gain) with highlight preservation")
                 print(f"      -> DNG: {res['dng_size_mb']:.2f} MB ({res['t_dng_ms']:.1f} ms) | JPG: {res['jpg_size_mb']:.2f} MB ({res['t_jpg_ms']:.1f} ms)")
             except Exception as e:
+                failed[byr_file] = str(e)
                 print(f"      [FAIL] Error processing {byr_file}: {e}", file=sys.stderr)
+
+    # Every image of the run has one size (RP2W photogrammetric spec 9.3 1.1): a different one would be another camera
+    sizes = sorted({tuple(r["size"]) for r in results})
+    if len(sizes) > 1:
+        print(f"ERROR: images of the run differ in size: {sizes}", file=sys.stderr)
+    summary = {
+        "ok": not plan.refused and not failed and len(sizes) == 1 and len(results) == len(byr_files),
+        "processed": len(results),
+        "input_files": len(byr_files),
+        "crop_rows": plan.crop_rows,
+        "max_top_rows_invalid": plan.max_top_rows_invalid,
+        "crop_set_by": [{"file": f, "role": role, "top_rows_invalid": n} for f, role, n in plan.setters],
+        "output_size": list(sizes[0]) if len(sizes) == 1 else [list(s) for s in sizes],
+        "refused": plan.refused,
+        "failed": failed,
+        "without_position": sorted(r["path"] for r in results if not r["has_position"]),
+        "rendering": {"quality": quality, "cfa_override": cfa, "wb_mode": wb_mode, "auto_ev": auto_ev,
+                      "manual_ev": manual_ev, "denoise": denoise, "contrast": contrast},
+    }
+    with open(os.path.join(output_base, "pipeline_run.json"), "w") as f:
+        json.dump(summary, f, indent=2)
 
     # Export IQM reports
     if export_iqm and results:
@@ -251,9 +269,15 @@ def run_pipeline(input_path: str, output_base: str, limit: int = None,
     total_duration = time.perf_counter() - t_start
     print("\n==================================================================")
     print(f"   Pipeline Run Complete: {len(results)}/{len(byr_files)} frames processed in {total_duration:.2f} s")
+    if plan.refused or failed:
+        print(f"   NOT CONVERTED: {len(plan.refused)} refused, {len(failed)} failed (pipeline_run.json)")
+    if summary["without_position"]:
+        print(f"   Without a position (no GNSS fix; no GPS tags): {len(summary['without_position'])} images")
+    print(f"   Images {' / '.join('x'.join(map(str, s)) for s in sizes) or '-'}, crop {plan.crop_rows} rows top and bottom")
     print(f"   DNG Output: {dng_dir}")
     print(f"   JPG Output: {jpg_dir}")
     print("==================================================================")
+    return summary
 
 
 def check_triad_manifest_gate(input_path: str, allow_partial: bool = False):
@@ -316,9 +340,11 @@ def main():
 
     args = parser.parse_args()
     check_triad_manifest_gate(args.input, allow_partial=args.allow_partial)
-    run_pipeline(args.input, args.output, limit=args.limit, quality=args.quality, cfa=args.cfa, wb_mode=args.wb_mode,
-                 auto_ev=args.auto_ev, manual_ev=args.target_ev, export_iqm=not args.no_iqm_report, workers=args.workers,
-                 denoise=args.denoise, contrast=args.contrast)
+    summary = run_pipeline(args.input, args.output, limit=args.limit, quality=args.quality, cfa=args.cfa,
+                           wb_mode=args.wb_mode, auto_ev=args.auto_ev, manual_ev=args.target_ev,
+                           export_iqm=not args.no_iqm_report, workers=args.workers, denoise=args.denoise,
+                           contrast=args.contrast)
+    sys.exit(0 if summary["ok"] else 1)                # a refused or failed frame, or mixed sizes: not a clean run
 
 
 if __name__ == "__main__":

@@ -43,30 +43,30 @@ sudo python3 ./kb2040/tools/flash_kb2040.py
 ### Flashing a Specific Release
 By default, the updater script flashes the current production release (`kb2040/releases/latest/tri_cam_kb2040.uf2`). To flash a specific binary or release version, pass the path directly:
 ```bash
-sudo python3 ./kb2040/tools/flash_kb2040.py kb2040/releases/r78/tri_cam_kb2040.uf2
+sudo python3 ./kb2040/tools/flash_kb2040.py kb2040/releases/r453/tri_cam_kb2040.uf2
 ```
 
 ---
 
 ## 3. Post-Flash Status Indication
 
-The intended operating vocabulary follows User Guide Table 2. The sole detailed
-owner is the [airframe signaling spec](../../Tri-Cam%20Module/KB2040/docs/LED_AND_ALERT_SUBSYSTEM_SPEC.md).
-A successful flash or a particular release number alone does not verify every
-lifecycle behavior; check the release's validation scope before field use.
+The airframe LED in this release (`Release_261127`, KB2040 r453):
 
 | LED Color & Pattern | System State | Meaning |
 |---|---|---|
-| **Cyan breathing (2 s)** | Boot / acquisition | Awaiting GNSS time and camera-node discovery. |
-| **Green breathing (2 s)** | Ground ready | Preflight checks nominal; periodic pad checks use a 2-second cadence. |
-| **Amber flashing (2.5 Hz)** | Ground caution | Lens cap, degraded usable storage rate, or low remaining capacity. |
-| **Red flashing (2.5 Hz)** | Ground critical | Missing/unusable camera or storage; deliberate PIC override policy applies. |
-| **Solid green / amber / red** | Ground armed | Nominal / accepted caution / critical override respectively. |
-| **Solid cyan** | Flight-ready / capture base state | Operational; not safe to remove power. |
-| **White flash (150 ms)** | Retained trigger issued | Confirms the orchestrator trigger, not that all three images reached storage. |
-| **Blue strobe (4 Hz)** | In-flight/ground recovery or finalization | Draining images, then logs/sync; ground state 9 also completes halt. Wait. |
-| **Solid blue** | Confirmed safe Pi halt | Stable ground, disarmed, final cleanup and halt complete. Safe to remove power/cards. |
+| **Red, green, blue (500 ms each, repeating)** | Awaiting GNSS time | The cameras start only once the Tri-Cam has GNSS time; arming is blocked until then. |
+| **Amber breathing (2 s)** | Starting | GNSS time acquired; waiting for the cameras to start. |
+| **Green breathing (2 s)** | Ground ready | Preflight checks nominal; automatic pad checks every 2 seconds. |
+| **Amber flashing (2.5 Hz)** | Ground caution | Lens cap, degraded storage rate, or low remaining capacity. |
+| **Red flashing (2.5 Hz)** | Ground critical | A camera, its storage or its images unusable (not ready to arm). |
+| **Solid green / amber / red** | Armed on the ground | Nominal / accepted caution / critical override respectively. |
+| **Solid cyan** | Flight-ready / capturing | Operational; not safe to remove power. |
+| **White flash (150 ms)** | Photo trigger issued | Confirms the trigger, not that all three images reached storage. |
+| **Blue strobe (2 Hz)** | Ending the survey and halting | From the survey's end through the cameras' halt. Wait. |
+| **Solid blue** | Retired, halt confirmed | Safe to remove power and cards; retired until a power cycle or a plan upload. |
+| **Red / blue alternating (2 Hz)** | A fault in flight (the KB2040 restarted while armed, or the flight-controller link lost) | Until the halt; not safe. |
+| **Solid blue with a short red blink (every 2 s)** | Retired after such a fault | Safe to remove power and cards; a fault occurred. |
+| **Blue / amber alternating** | Retired, the halt not confirmed | A camera did not confirm its card was unmounted; removing power is your decision. |
 
-Node ACT LEDs follow Guide §6.2.5: one wink for firmware divergence, two for
-storage caution, three for lens cap. They are dark while airborne; armed-on-ground is distinct.
-Storage classification thresholds remain under design review.
+Node ACT LEDs: one wink for firmware divergence, two for storage caution, three for a lens cap (from the Tri-Cam's
+lens check on the pad). They are dark while airborne.

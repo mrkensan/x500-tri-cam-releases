@@ -1,7 +1,7 @@
 # Tri-Cam Plan Development Kit
 
 Everything needed to produce QGroundControl plans for an aircraft carrying the Tri-Cam, and to check them against the
-rules the aircraft applies before it allows arming. It matches **Plan Loader build 5** (plan interface version 1).
+rules the aircraft applies before it allows arming. It matches **Plan Loader build 8** (plan interface version 1).
 
 | File | What it is for |
 |---|---|
@@ -10,6 +10,21 @@ rules the aircraft applies before it allows arming. It matches **Plan Loader bui
 | `vectors/encoder_vectors.json` | Bit-exact vectors to test an encoder with: words, headers, fingerprints, conversions |
 | `examples/` | Plans that pass every rule: `tricam_sample.plan` (every command, narrated), `example_survey.plan` (the guide's worked example, with the annotation block), `example_survey_plain.plan` (without it), `minimal_survey.plan` (a header without settings) |
 | `test_plans/` | One plan per mistake the rules catch, and a few clean ones; `expected_findings.json` lists what each one reports |
+
+## Changes since the previous kit (Plan Loader build 5)
+
+* **Exposure and ISO limits:** a Sensor word's exposure is now 1…72 sensor lines (1/500 s is the slowest shutter; it
+  was 362 lines, 1/100 s) and its ISO 100…1000 (it was 2200). A word outside them is refused (`WORD` in the header,
+  `BAD_WORD` in a command). **These limits may still change** with further characterization of the sensor: take them
+  from the guide's section 7, the vectors or the validator, never from an older copy of the kit.
+* **Nothing else changed in the rules:** a plan that passed the previous kit and keeps within these limits passes
+  this one.
+* **Exposure mode 2** (AEC during the survey) is accepted but does not yet switch the cameras to automatic exposure:
+  the survey flies the exposure in force (guide 5.1). For an exposure learned in flight, use AEC_Cal (mode 3).
+* **On the aircraft:** after an exposure change, a Start or a single shot waits until every camera has confirmed the
+  new exposure (at most 5 s); with a plan loaded, the ground station's settings commands are refused until arming
+  (the plan's settings fly); arming is also blocked while the Tri-Cam has no GNSS time (`PreArm: Tri-Cam: not ready:
+  no GNSS time`), which is not a plan problem (guide sections 1 and 6).
 
 ## Checking a plan
 
@@ -67,6 +82,6 @@ Things to know:
   Tri-Cam plan must not contain: the aircraft refuses to arm.
 * **The header's settings** (the survey settings and the starting exposure) cannot be changed by hand; settings can
   change in flight through Sensor and Series items between a Pause and a Start, as in the sample.
-* **After an exposure change** the cameras need two frames to apply it; the Tri-Cam spends them itself (two discarded
-  triggers) before the next Start. A single photo taken within about a second of a change may still show the old
-  setting; every image file records the exposure actually used.
+* **After an exposure change** the Tri-Cam applies it to every camera and waits for each to confirm it before the
+  next Start or single photo (at most 5 s), so the first image after the change carries it; every image file records
+  the exposure actually used.

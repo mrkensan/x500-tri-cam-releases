@@ -6,50 +6,25 @@
 > Current lifecycle/signaling guidance is in `../docs/kb2040_flashing_guide.md`.
 > Documentation reconciliation does not update or recertify these binaries.
 
-## Release r133 (Milepost, 2026-11-20: bench only, **not for the field**; `latest` stays r99)
+## Release r217 (`Release_261127`, 2026-11-27)
 
-- **Release Tag:** `r133`
-- **Git Commit:** `4ea146a` (`main`, clean tree; daemon tag `r133-4ea146a`)
-- **Build Timestamp:** `2026-11-20T19:26:20Z`
-- **Overlay:** `rp2w/releases/r133/x500.apkovl.tar.gz` (`usercfg.txt` adds `dtparam=i2c_arm_baudrate=100000`;
-  `cmdline.txt` unchanged)
-- **Overlay SHA-256:** `415e889152f469a39d8dc5160e60f3c373b9c9f13fe11519062c447ca08c0a5f`
-- **Works with:** KB2040 r299 **only** (mailbox v2: no compatibility with a v1 KB2040)
-- **Status:** a development milepost. Test pilots keep KB2040 r201 + RP2W r99.
-
-### Summary of Changes (since r125)
-- **Mailbox v2 on the node (KB2040 design D60):** every grant and command checked (CRC, owner, sequence) before it acts,
-  a retried command never repeats its effect, the answer checked again before it is written; the I2C clock (100 kHz)
-  set in `usercfg.txt` and logged.
-- **Status from the node's actual state:** the imagery mounted (the mount table); the images synced (none queued, none
-  written since the last completed sync); the card not cleanly unmounted before this boot (its exFAT dirty flag, read
-  before the mount); SD unusable / slow / low capacity (the capacity read only while mounted).
-- **The orderly halt unmounts the imagery last**, so the KB2040 waits for the real unmount; a failed unmount is reported.
-- **The node's ERROR and CRITICAL messages reach the ground station** (queued, repeats suppressed).
-- Bench on exactly this overlay with KB2040 r299 (KB2040 `reports/bench-d60-20261119/README.md`): the post-flight run
-  265/265, MB1 15/15, end to end 34/34.
-
-## Release r125 (Milepost, 2026-11-19: bench only, **not for the field**; `latest` stays r99)
-
-- **Release Tag:** `r125`
-- **Git Commit:** `d0880bf` (`main`, clean tree; daemon tag `r125-d0880bf`)
-- **Build Timestamp:** `2026-11-19T08:59:39Z`
-- **Overlay:** `rp2w/releases/r125/x500.apkovl.tar.gz` (`usercfg.txt` and `cmdline.txt` unchanged since r121)
-- **Overlay SHA-256:** `33785e63e2fa198d2a86038ac86c5ca028e6065d4f3fcec83bfbd3638c7069da`
-- **Works with:** KB2040 r280 **only** (the post-flight lifecycle, D57)
-- **Status:** a development milepost recorded before mailbox v2. Test pilots keep KB2040 r201 + RP2W r99.
+- **Release Tag:** `r217` (release `Release_261127`)
+- **Git Commit:** `5f72dbe` (`main`, clean tree)
+- **Build Timestamp:** `2026-11-26T04:58:09Z`
+- **Overlay:** `rp2w/releases/r217/x500.apkovl.tar.gz`, with its `usercfg.txt` and `cmdline.txt`
+- **Overlay SHA-256:** `7819f88914746c4c469ff0f51a0511b61bc3806771625c022f5bd2efdee4279a`
+- **Works with:** KB2040 r453 **only** (required); Image Pipeline r20
+- **Tester notes:** [`../RELEASE_261127.md`](../RELEASE_261127.md)
 
 ### Summary of Changes (since r99)
-- **The post-flight lifecycle on the node (KB2040 design D57):** on PREPARE_SHUTDOWN the node writes its queued images,
-  flushes its log, syncs, unmounts its imagery and puts its boot partition read-only, then reports READY_FOR_SHDN and
-  stays up; SHDN then powers it off (one owner of the halt, `piz_shdn_daemon`). The card's capacity is frozen at
-  PREPARE.
-- **Only the KB2040 pulls the INT line (D59):** GP25 is read with its bias disabled (its pull-up fought the KB2040's
-  pull-down after a missed grant: an undefined level), and the node announces again once its line has been held low
-  1 s without a grant (about 2 s back after a missed grant or a KB2040 restart).
-- The daemon's build tag no longer reads `-dirty` for overlay builds from a clean tree.
-- Bench on exactly this overlay with KB2040 r280 (KB2040 `reports/bench-d57-s6-20261118/README.md`): the post-flight
-  run 264/264, the missed-grant case 29/29, the RP2W battery, the KB2040 batteries and MB1 15/15.
+- **The camera starts once the Tri-Cam has GNSS time**, with the Tri-Cam's time for every photo.
+- **Image files:** the photo time with its milliseconds and the right GPS week; a GPS position only for images taken
+  with a GNSS fix (the BYR header's layout is unchanged).
+- **Every camera confirms a new exposure** before the next photo (the KB2040 waits for it).
+- **The lens cap check on the pad:** the camera's ACT LED winks three times while the Tri-Cam reports its lens capped.
+- **The camera halts by itself after a flight:** it finishes writing, unmounts its card and powers off.
+- **Its card's state is reported:** not cleanly unmounted (`card unclean`), not mounted, unusable or nearly full; the
+  camera's own errors reach the ground station; missed photos are counted per sortie and reported.
 
 ## Release r99 (Test release update, 2026-11-16)
 

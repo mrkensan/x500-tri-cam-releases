@@ -1,6 +1,6 @@
 {
  "_comment": "What `tricam_plan_check.py validate --json` reports for each plan in this folder (result, and each finding: rule, code, level, item = mission sequence number or null for the plan as a whole, text, and message = what the aircraft shows, null for a file-only finding). Generated; do not edit.",
- "plan_loader_build": 5,
+ "plan_loader_build": 8,
  "plans": {
   "01_example_plan_clean.plan": {
    "case": "example plan (clean)",

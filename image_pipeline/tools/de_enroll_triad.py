@@ -20,14 +20,13 @@ import json
 import time
 import getpass
 import platform
-import re
 import subprocess
 from typing import Dict, List, Optional, Set, Tuple
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from lib.byr_reader import BYRFile, BYR_TOTAL_FILE_BYTES, BYR_MAGIC
+from lib.byr_reader import BYRFile, BYR_MAGIC, sortie_of
 
 EXPECTED_ROLES = ["Nadir", "ObliqueRt", "ObliqueFwd"]
 RECEIPTS_DIR = os.path.expanduser("~/.tri-cam-receipts")
@@ -62,19 +61,6 @@ def find_sdcard_mounts() -> List[str]:
                 mounts.append(candidate)
 
     return mounts
-
-
-_SORTIE_IN_NAME = re.compile(r"^[0-9a-fA-F]{32}_[A-Za-z]+_(\d{6}_\d{4})_\d{4,}\.byr$")   # UUID_ROLE_SORTIE_SEQ.byr
-_SORTIE_FOLDER = re.compile(r"^(\d{6}_\d{4})_[0-9a-fA-F]{8}$")                         # SORTIE_UUID8/
-
-
-def sortie_of(path: str) -> Optional[str]:
-    """The sortie ID (YYMMDD_HHMM, UTC at arming) of a node's image file, from its name or its sortie folder."""
-    m = _SORTIE_IN_NAME.match(os.path.basename(path))
-    if m:
-        return m.group(1)
-    m = _SORTIE_FOLDER.match(os.path.basename(os.path.dirname(os.path.abspath(path))))
-    return m.group(1) if m else None
 
 
 def dataset_folder(task_uuid: str, sortie: Optional[str]) -> str:
@@ -338,12 +324,29 @@ class TriadManifest:
 class DeEnrollResult(dict):
     """
     Subclass of dict to preserve backward compatibility with result[task_uuid]
-    while exposing duplicate_detected and duplicates list to callers.
+    while exposing duplicate_detected and duplicates list to callers, and not_offloaded: the contributions left on the
+    card (a sortie-folder collision, a failed verification), each a dict with mission_uuid, sortie_id, role, files,
+    source and reason.
     """
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.duplicate_detected = False
         self.duplicates = []
+        self.not_offloaded = []
+
+
+def print_not_offloaded(left: List[dict]) -> None:
+    """The contributions left on the card, after everything else, so they are not lost in the scroll-back."""
+    if not left:
+        return
+    print("\n==================================================================", file=sys.stderr)
+    print(f"   [!] NOT OFFLOADED: {len(left)} contribution(s) left on the card", file=sys.stderr)
+    print("==================================================================", file=sys.stderr)
+    for c in left:
+        print(f"  {c['sortie_id'] or '-'} mission {c['mission_uuid']} {c['role']}: {c['files']} file(s) in "
+              f"{c['source']}\n    {c['reason']}", file=sys.stderr)
+    print("Do not wipe this card until they are offloaded.", file=sys.stderr)
+    print("==================================================================\n", file=sys.stderr)
 
 
 def find_and_copy_card_logs(source_dir: str, sortie_dir: str, role: str, sortie_prefix: Optional[str] = None) -> Dict[str, str]:
@@ -398,10 +401,12 @@ def find_and_copy_card_logs(source_dir: str, sortie_dir: str, role: str, sortie_
     return copied_logs
 
 
-def de_enroll_card(source_dir: str, dest_root: str, auto_unmount: bool = False, force_duplicate: bool = False) -> DeEnrollResult:
+def de_enroll_card(source_dir: str, dest_root: str, auto_unmount: bool = False, force_duplicate: bool = False,
+                   mission: Optional[str] = None) -> DeEnrollResult:
     """
     De-enrolls all photos from a currently mounted SD card into destination folders.
     Enforces atomic copy verification, duplicate card detection, and dual-receipt emission.
+    mission: a full mission UUID: only its contributions (the remedy for two missions in one sortie folder).
     """
     print(f"Scanning card at: {source_dir}...")
     sorties = scan_source_card(source_dir)
@@ -413,6 +418,8 @@ def de_enroll_card(source_dir: str, dest_root: str, auto_unmount: bool = False, 
 
     for key, info in sorties.items():
         uuid_hex = info.get("task_uuid", key)
+        if mission and uuid_hex.lower() != mission.lower():
+            continue
         sortie = info.get("sortie_id")
         role = info["role"]
         node_id = info["node_id"]
@@ -428,9 +435,12 @@ def de_enroll_card(source_dir: str, dest_root: str, auto_unmount: bool = False, 
 
         manifest = TriadManifest(sortie_dir, uuid_hex)
         if manifest.data.get("task_uuid", uuid_hex) != uuid_hex:
-            print(f"  [ERROR] {sortie_dir} already holds mission {manifest.data.get('task_uuid')}, not {uuid_hex}: "
-                  "two missions share a sortie folder name. Not merged; offload this card to another destination.",
-                  file=sys.stderr)
+            why = (f"{sortie_dir} already holds mission {manifest.data.get('task_uuid')}: two missions share a sortie "
+                   f"folder name. Not merged; offload this mission on its own into another destination: "
+                   f"de_enroll_triad.py --source {source_dir} --dest <another folder> --mission {uuid_hex}")
+            print(f"  [ERROR] {why}", file=sys.stderr)
+            manifests.not_offloaded.append({"mission_uuid": uuid_hex, "sortie_id": sortie, "role": role,
+                                            "files": len(files), "source": source_sortie_dir, "reason": why})
             continue
         if sortie:
             manifest.data["sortie_id"] = sortie
@@ -503,6 +513,10 @@ def de_enroll_card(source_dir: str, dest_root: str, auto_unmount: bool = False, 
 
         if not all_verified:
             print(f"  [ERROR] Verification failed for Sortie {uuid_hex}! Not all files copied cleanly.", file=sys.stderr)
+            manifests.not_offloaded.append({"mission_uuid": uuid_hex, "sortie_id": sortie, "role": role,
+                                            "files": len(files), "source": source_sortie_dir,
+                                            "reason": "verification failed: not every file reached the destination "
+                                                      "at its size; no receipt written. Offload this card again."})
             continue
 
         # Compute segmented sequence ranges
@@ -563,6 +577,8 @@ def de_enroll_card(source_dir: str, dest_root: str, auto_unmount: bool = False, 
     except Exception:
         pass
 
+    print_not_offloaded(manifests.not_offloaded)
+
     if auto_unmount:
         print(f"Safely unmounting {source_dir}...")
         try:
@@ -576,6 +592,12 @@ def de_enroll_card(source_dir: str, dest_root: str, auto_unmount: bool = False, 
                 print(f"  Notice: Could not unmount {source_dir}: {e}. Please unmount manually.")
 
     return manifests
+
+
+def pipeline_command(byr_dir: str, out_dir: str) -> List[str]:
+    """byr_pipeline.py beside this tool, by its path: the wizard can be started from any directory."""
+    return [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "byr_pipeline.py"),
+            "--input", byr_dir, "--output", out_dir]
 
 
 def check_incomplete_exit_barrier(active_manifests: Dict[str, TriadManifest]) -> bool:
@@ -621,6 +643,8 @@ def interactive_wizard(dest_root: str, auto_unmount: bool = True):
     card_step = 1
     active_manifests = {}
 
+    left_behind = []                                    # contributions not offloaded, across the cards
+
     while True:
         try:
             print(f"\n>>> [Card {card_step}] Please insert and mount SD card {card_step} of 3.")
@@ -648,6 +672,7 @@ def interactive_wizard(dest_root: str, auto_unmount: bool = True):
             print(f"Using card at: {source_path}")
 
             manifests = de_enroll_card(source_path, dest_root, auto_unmount=auto_unmount)
+            left_behind.extend(manifests.not_offloaded)
 
             if manifests.duplicate_detected:
                 print(f"Notice: Duplicate card ignored for Step {card_step}. Please insert next card.")
@@ -659,7 +684,11 @@ def interactive_wizard(dest_root: str, auto_unmount: bool = True):
             all_complete = bool(active_manifests) and all(m.data["triad_complete"] for m in active_manifests.values())
 
             if all_complete:
-                print("\n*** SUCCESS: ALL 3 CARDS IN TRIAD SUCCESSFULLY DE-ENROLLED! ***")
+                if left_behind:
+                    print("\n*** THE TRIAD IS COMPLETE, BUT DATA WAS LEFT ON A CARD (below): offload it before any wipe ***")
+                    print_not_offloaded(left_behind)
+                else:
+                    print("\n*** SUCCESS: ALL 3 CARDS IN TRIAD SUCCESSFULLY DE-ENROLLED! ***")
                 for m in active_manifests.values():
                     m.print_status()
 
@@ -668,8 +697,9 @@ def interactive_wizard(dest_root: str, auto_unmount: bool = True):
                     for uuid_hex, m in active_manifests.items():
                         byr_dir = os.path.join(m.sortie_dir, "byr")
                         print(f"\nRunning pipeline on {byr_dir}...")
-                        cmd = [sys.executable, "byr_pipeline.py", "--input", byr_dir, "--output", m.sortie_dir]
-                        subprocess.run(cmd)
+                        if subprocess.run(pipeline_command(byr_dir, m.sortie_dir)).returncode != 0:
+                            print(f"NOTICE: the pipeline run on {byr_dir} was not clean (refused or failed frames): "
+                                  f"see {os.path.join(m.sortie_dir, 'pipeline_run.json')}", file=sys.stderr)
                 break
 
             cont = input("\nReady for the next card? [Y/q]: ").strip().lower()
@@ -684,6 +714,9 @@ def interactive_wizard(dest_root: str, auto_unmount: bool = True):
             if not check_incomplete_exit_barrier(active_manifests):
                 continue
             break
+
+    print_not_offloaded(left_behind)
+    return left_behind
 
 
 def audit_card(source_dir: str):
@@ -819,6 +852,7 @@ def main():
     parser.add_argument("--audit-card", "-a", help="Scan and audit a mounted SD card for offload receipts without copying")
     parser.add_argument("--list-receipts", "-l", action="store_true", help="List all receipts in host ledger (~/.tri-cam-receipts/)")
     parser.add_argument("--force-duplicate", action="store_true", help="Allow re-ingesting a card that was already offloaded")
+    parser.add_argument("--mission", help="Offload only this full mission UUID (for two missions in one sortie folder)")
 
     args = parser.parse_args()
 
@@ -828,9 +862,11 @@ def main():
         audit_card(args.audit_card)
     elif args.wizard or not args.source:
         # If no source provided, default to wizard mode
-        interactive_wizard(args.dest, auto_unmount=args.unmount)
+        sys.exit(1 if interactive_wizard(args.dest, auto_unmount=args.unmount) else 0)
     else:
-        de_enroll_card(args.source, args.dest, auto_unmount=args.unmount, force_duplicate=args.force_duplicate)
+        res = de_enroll_card(args.source, args.dest, auto_unmount=args.unmount, force_duplicate=args.force_duplicate,
+                             mission=args.mission)
+        sys.exit(1 if res.not_offloaded else 0)        # data left on the card: not a finished offload
 
 
 if __name__ == "__main__":

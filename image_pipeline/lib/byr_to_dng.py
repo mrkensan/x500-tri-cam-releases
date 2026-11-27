@@ -6,10 +6,8 @@ and embeds complete EXIF and GPS geotagging metadata directly into the output DN
 """
 
 import os
-import sys
 import subprocess
-from datetime import datetime, timezone
-from typing import Optional, Union, Dict, Any
+from typing import Optional, Union
 import numpy as np
 
 from pidng.core import RAW2DNG, DNGTags, Tag
@@ -22,7 +20,7 @@ from pidng.defs import (
     PreviewColorSpace,
 )
 
-from lib.byr_reader import BYRFile, BYRHeader, BAYER_PATTERNS
+from lib.byr_reader import BYRFile, BYRHeader, BAYER_PATTERNS, BYR_IMAGE_WIDTH_PX, BYR_IMAGE_HEIGHT_PX
 
 # Mapping from byr_format.h bayer_pattern enum to pidng CFAPattern
 PIDNG_CFA_MAP = {
@@ -48,6 +46,13 @@ DEFAULT_SENSOR_CCM = np.array([
 ])
 
 COLOR_GAIN_DIV = 10000
+
+# The IMX477's active area (datasheet; RP2W photogrammetric spec 2.1): 4056 x 3040 pixels of 1.55 um, 6.287 x 4.712 mm.
+# ODM/OpenSfM derives its focal ratio from FocalPlaneXResolution and FocalPlaneResolutionUnit in the Exif sub-IFD
+# (sensor width = image width / resolution), never from IFD0, and prefers FocalLengthIn35mmFilm when present: that
+# integer tag (30 for 29.8) would give 0.833, so it is not written (spec 9.3 1.4: focal ratio 5.2 / 6.287 = 0.827).
+SENSOR_AREA_MM = (6.287, 4.712)
+FOCAL_PLANE_RES_PER_CM = (BYR_IMAGE_WIDTH_PX / (SENSOR_AREA_MM[0] / 10), BYR_IMAGE_HEIGHT_PX / (SENSOR_AREA_MM[1] / 10))
 
 
 def calculate_dng_color_matrices(wb_r: float = 2.1, wb_b: float = 1.8) -> tuple:
@@ -82,18 +87,20 @@ def calculate_dng_color_matrices(wb_r: float = 2.1, wb_b: float = 1.8) -> tuple:
     return ccm1, as_shot_neutral
 
 
-def stamp_dng_exif_gps(dng_path: str, hdr: BYRHeader, baseline_exposure_ev: Optional[float] = None) -> bool:
+def stamp_dng_exif_gps(dng_path: str, hdr: BYRHeader, baseline_exposure_ev: Optional[float] = None,
+                       image_size: Optional[tuple] = None) -> None:
     """
-    Injects standard EXIF and GPS tags into the generated DNG file using exiftool.
+    Injects standard EXIF and GPS tags into the generated DNG file using exiftool; raises if exiftool fails.
+    image_size: (width, height) of the image written (after the crop).
     """
     cmd = ["exiftool", "-overwrite_original", "-q"]
 
-    # 1. Geotagging
+    # 1. Geotagging: only a valid position (the fix type, or a PPK solution), never zero coordinates as "none"
     lat = hdr.best_latitude
     lon = hdr.best_longitude
     alt = hdr.best_altitude
 
-    if abs(lat) > 1e-6 or abs(lon) > 1e-6:
+    if hdr.has_position:
         lat_ref = "N" if lat >= 0 else "S"
         lon_ref = "E" if lon >= 0 else "W"
         cmd.extend([
@@ -121,16 +128,21 @@ def stamp_dng_exif_gps(dng_path: str, hdr: BYRHeader, baseline_exposure_ev: Opti
             f"-GPSTimeStamp={time_stamp}",
         ])
 
-    # 3. Hardware & Lens Identity
+    # 3. Hardware & Lens Identity; the sensor size ODM's focal ratio needs, in the Exif sub-IFD
     cmd.extend([
         f"-Make=Sony",
         f"-Model=IMX477",
         f"-CameraSerialNumber=0x{hdr.bcm_cpu_serial:016X}",
         f"-FocalLength={hdr.lens_focal_len_mm:.1f}",
-        f"-LensModel=Calibrated {hdr.lens_focal_len_mm:.1f}mm",
+        f"-LensModel={hdr.lens_focal_len_mm:.1f} mm nominal (not calibrated)",
+        f"-ExifIFD:FocalPlaneXResolution={FOCAL_PLANE_RES_PER_CM[0]:.4f}",
+        f"-ExifIFD:FocalPlaneYResolution={FOCAL_PLANE_RES_PER_CM[1]:.4f}",
+        "-ExifIFD:FocalPlaneResolutionUnit#=3",
         f"-ImageDescription=Tri-Cam Photogrammetry ({hdr.node_role}, Seq: {hdr.seq})",
         f"-Artist=GCC X500 Tri-Cam",
     ])
+    if image_size:
+        cmd.extend([f"-ExifIFD:ExifImageWidth#={image_size[0]}", f"-ExifIFD:ExifImageHeight#={image_size[1]}"])
 
     # 4. Exposure & ISO
     if hdr.exposure_time_us > 0:
@@ -143,12 +155,9 @@ def stamp_dng_exif_gps(dng_path: str, hdr: BYRHeader, baseline_exposure_ev: Opti
 
     cmd.append(dng_path)
 
-    try:
-        ret = subprocess.run(cmd, capture_output=True, text=True, timeout=15.0)
-        return ret.returncode == 0
-    except Exception as e:
-        print(f"Warning: Failed to stamp EXIF via exiftool: {e}", file=sys.stderr)
-        return False
+    ret = subprocess.run(cmd, capture_output=True, text=True, timeout=15.0)
+    if ret.returncode != 0:
+        raise RuntimeError(f"exiftool failed on {dng_path}: {ret.stderr.strip()}")
 
 
 def convert_byr_to_dng(byr_input: Union[str, BYRFile], 
@@ -167,24 +176,30 @@ def convert_byr_to_dng(byr_input: Union[str, BYRFile],
         cfa_override: Optional manual override for Bayer pattern ('RGGB', 'BGGR', etc.).
                       If None, strictly reads bayer_pattern from the .byr container header.
         baseline_exposure_ev: Optional non-destructive EV compensation offset.
-        crop_rows: Rows cropped at the top and at the bottom (even). None: from the header (v2: the over-exposed
-                   top rows of triggered capture, at least 6); a run passes one value for all its frames of a camera.
+        crop_rows: Rows cropped at the top and at the bottom (even). None: this frame's own crop (the over-exposed
+                   top rows of triggered capture, at least 6); a run passes one value for all its frames (plan_run).
 
     Returns:
         The output DNG file path.
+
+    Raises:
+        ProcessingRefused: the frame lacks what conversion needs (BYRFile.processing_problems).
     """
     if isinstance(byr_input, str):
         byr = BYRFile(byr_input)
     else:
         byr = byr_input
 
+    byr.require_processable()
     hdr = byr.header
     pixels = byr.read_pixels()
     c = hdr.crop_rows if crop_rows is None else crop_rows
-    if c:
-        if c % 2 or 2 * c >= pixels.shape[0]:
-            raise ValueError(f"crop_rows {c} must be even and leave rows")
-        pixels = pixels[c:pixels.shape[0] - c]      # symmetric, so the optical centre stays; even, so the CFA stays
+    if c < hdr.crop_rows or c % 2 or 2 * c >= pixels.shape[0]:
+        raise ValueError(f"crop_rows {c} must be even, at least this frame's {hdr.crop_rows}, and leave rows")
+    pixels = pixels[c:pixels.shape[0] - c]          # symmetric, so the optical centre stays; even, so the CFA stays
+    if pixels.shape != (BYR_IMAGE_HEIGHT_PX - 2 * c, BYR_IMAGE_WIDTH_PX):
+        raise ValueError(f"image {pixels.shape[1]} x {pixels.shape[0]} after the crop; expected "
+                         f"{BYR_IMAGE_WIDTH_PX} x {BYR_IMAGE_HEIGHT_PX - 2 * c}")
 
     # DNG Dimensions and bit depth
     height, width = pixels.shape
@@ -223,12 +238,7 @@ def convert_byr_to_dng(byr_input: Union[str, BYRFile],
     exp_rational = [1, int(round(exp_frac))]
     focal_rational = [int(round(hdr.lens_focal_len_mm * 10)), 10]
 
-    # Sensor area for Sony IMX477 (6.287mm x 4.712mm)
-    sensor_image_area = (6.287, 4.712)
-    focal_plane_x_res = [int(round(width * 10 * 1000)), int(round(sensor_image_area[0] * 1000))]
-    focal_plane_y_res = [int(round(height * 10 * 1000)), int(round(sensor_image_area[1] * 1000))]
-
-    dt = hdr.datetime_utc or datetime.now(timezone.utc)
+    dt = hdr.datetime_utc                           # present: require_processable() checked the trigger time and offset
     date_str = dt.strftime("%Y:%m:%d %H:%M:%S")
     subsec_str = f"{dt.microsecond // 1000:03d}"
 
@@ -255,8 +265,6 @@ def convert_byr_to_dng(byr_input: Union[str, BYRFile],
     tags.set(Tag.ExposureTime, [exp_rational])
     tags.set(Tag.PhotographicSensitivity, [hdr.iso_equivalent])
     tags.set(Tag.FocalLength, [focal_rational])
-    tags.set(Tag.FocalPlaneXResolution, [focal_plane_x_res])
-    tags.set(Tag.FocalPlaneYResolution, [focal_plane_y_res])
 
     # Bayer CFA & Color Tags
     tags.set(Tag.PhotometricInterpretation, PhotometricInterpretation.Color_Filter_Array)
@@ -286,6 +294,6 @@ def convert_byr_to_dng(byr_input: Union[str, BYRFile],
     r.convert(pixels, filename=output_dng_path)
 
     # Stamp EXIF and GPS tags
-    stamp_dng_exif_gps(output_dng_path, hdr, baseline_exposure_ev=baseline_exposure_ev)
+    stamp_dng_exif_gps(output_dng_path, hdr, baseline_exposure_ev=baseline_exposure_ev, image_size=(width, height))
 
     return output_dng_path

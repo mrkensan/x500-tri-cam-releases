@@ -12,11 +12,12 @@ Binary Layout (4,096-byte header + 18,495,360-byte payload = 18,501,632 bytes to
 """
 
 import os
+import re
 import struct
 import ctypes
-from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Optional, Tuple, BinaryIO, Union
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 # Header Constants matching byr_format.h
@@ -60,8 +61,29 @@ def decompress_dpcm_payload(comp_bytes: bytes) -> bytes:
 
 # Header v2 (RP2W r86 and later): which per-frame sensor telemetry items are authentic (sensor_valid_mask, offset 612;
 # SENSOR_TLM_* in RP2W src/sensor_telemetry.h)
+SENSOR_TLM_EXPOSURE = 1 << 2
+SENSOR_TLM_GEOMETRY = 1 << 5
+SENSOR_TLM_PIXEL_ORDER = 1 << 6
 SENSOR_TLM_PEDESTAL = 1 << 7
 SENSOR_TLM_CENTER_TIME = 1 << 12
+# What conversion and the crop need (BYR_FORMAT_SPEC 3): a frame without one of these is refused, never guessed at
+REQUIRED_TLM = (
+    (SENSOR_TLM_EXPOSURE, "actual exposure"),
+    (SENSOR_TLM_GEOMETRY, "timing geometry"),
+    (SENSOR_TLM_PIXEL_ORDER, "pixel order"),
+    (SENSOR_TLM_PEDESTAL, "pedestal"),
+    (SENSOR_TLM_CENTER_TIME, "exposure-centre offset"),
+)
+TRIGGER_MODE_SINK = 2
+UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+CCS_PIXEL_ORDER_TO_BYR = {0: 2, 1: 0, 2: 1, 3: 3}   # the sensor's CCS order register -> the BYR CFA enum
+BYR_LINE_STRIDE_BYTES = 6084                        # the stored stride; the DMA's 6112 is never stored
+DPCM_STREAM_HEADER = struct.Struct("<4sHHHBBHI")   # LOSSLESS_COMPRESSION_SUBSYSTEM_SPEC 2: 18 bytes
+DPCM_STREAM_FIELDS = (b"DPCM", 1, BYR_IMAGE_WIDTH_PX, BYR_IMAGE_HEIGHT_PX, 5, 14, 0, BYR_RAW_PIXEL_BYTES)
+
+
+class ProcessingRefused(ValueError):
+    """A frame the pipeline does not convert, with what it lacks (BYR_FORMAT_SPEC 3; user, 2026-11-26)."""
 
 # Camera roles. The nodes write the short names (OblqRt, OblqFw); the pipeline uses the long ones. The socket number
 # (node_id) is the authority when the text is unknown.
@@ -181,20 +203,60 @@ class BYRHeader:
         return 256
 
     @property
-    def photo_time_unix_us(self) -> int:
-        """Exposure centre of the useful pixel field: the trigger time plus the v2 offset when it is valid."""
+    def photo_time_unix_us(self) -> Optional[int]:
+        """Exposure centre of the useful pixel field: the trigger time plus the valid offset; None without either."""
         if self.unix_utc_us > 0 and self.sensor_valid_mask & SENSOR_TLM_CENTER_TIME:
             return self.unix_utc_us + self.exposure_center_offset_us
-        return self.unix_utc_us
+        return None
 
     @property
     def crop_rows(self) -> int:
-        """Rows to crop at the top and, symmetrically, at the bottom (v2: max(6, even-ceil(top_rows_invalid))).
-        Even, so the Bayer pattern is unchanged. v1 headers: 0."""
-        if self.header_version < 2:
-            return 0
-        top = self.top_rows_invalid + (self.top_rows_invalid & 1)
-        return max(MIN_CROP_ROWS, top)
+        """This frame's own crop at the top and, symmetrically, at the bottom: max(6, even-ceil(top_rows_invalid)).
+        Even, so the Bayer pattern is unchanged. A run uses one crop for all its frames (plan_run)."""
+        return max(MIN_CROP_ROWS, self.top_rows_invalid + (self.top_rows_invalid & 1))
+
+    def processing_problems(self) -> List[str]:
+        """Why this frame must not be converted (BYR_FORMAT_SPEC 3, 4); empty when it can be.
+        Until BYR V2 the files are header version 2 of 2026-11-04 with top_rows_invalid (IMAGE_PIPELINE_ARCHITECTURE_PLAN 1)."""
+        p = []
+        if self.header_version != 2:
+            p.append(f"header version {self.header_version}; only header version 2 is processed")
+        if (self.header_size, self.width, self.height, self.bit_depth) != (BYR_HEADER_SIZE_BYTES, BYR_IMAGE_WIDTH_PX,
+                                                                           BYR_IMAGE_HEIGHT_PX, 12):
+            p.append(f"dimensions {self.width} x {self.height}, {self.bit_depth} bit, header {self.header_size} bytes; "
+                     f"expected 4056 x 3040, 12 bit, 4096")
+        if self.trigger_mode != TRIGGER_MODE_SINK:
+            p.append(f"trigger mode {self.trigger_mode}, not sink (2)")
+        missing = [name for bit, name in REQUIRED_TLM if not self.sensor_valid_mask & bit]
+        if missing:
+            p.append(f"no valid {', '.join(missing)} (sensor_valid_mask 0x{self.sensor_valid_mask:04X})")
+        elif CCS_PIXEL_ORDER_TO_BYR.get(self.pixel_order_reg) != self.bayer_pattern:
+            p.append(f"pixel order register {self.pixel_order_reg} does not match the CFA {self.bayer_name}")
+        if self.line_stride_bytes != BYR_LINE_STRIDE_BYTES:
+            p.append(f"stored stride {self.line_stride_bytes}, not {BYR_LINE_STRIDE_BYTES}")
+        if self.compression_codec == BYR_COMPRESSION_NONE:
+            if self.payload_compressed_bytes != BYR_RAW_PIXEL_BYTES:
+                p.append(f"RAW payload of {self.payload_compressed_bytes} bytes, not {BYR_RAW_PIXEL_BYTES}")
+        elif self.compression_codec == BYR_COMPRESSION_DPCM_RICE:
+            if not DPCM_STREAM_HEADER.size < self.payload_compressed_bytes < BYR_RAW_PIXEL_BYTES:
+                p.append(f"DPCM payload of {self.payload_compressed_bytes} bytes (a stored stream is smaller than RAW)")
+        else:
+            p.append(f"codec {self.compression_codec} unsupported (0 RAW12, 2 DPCM-Rice)")
+        if self.unix_utc_us <= 0:
+            p.append("no trigger time")
+        if 2 * self.crop_rows >= self.height:
+            p.append(f"top_rows_invalid {self.top_rows_invalid} leaves no image")
+        return p
+
+    @property
+    def rt_position_valid(self) -> bool:
+        """The real-time position exists only with a 2D, 3D or GNSS+DR fix (SDAT v2: rt_fix_type is the fix and the
+        position is written only then; zero coordinates are a valid place, not a missing one)."""
+        return 2 <= self.rt_fix_type <= 4
+
+    @property
+    def has_position(self) -> bool:
+        return self.has_ppk or self.rt_position_valid
 
     @property
     def bayer_name(self) -> str:
@@ -207,15 +269,9 @@ class BYRHeader:
 
     @property
     def datetime_utc(self) -> Optional[datetime]:
-        if self.unix_utc_us > 0:                   # the photo time (v2: exposure centre), not only the trigger
-            return datetime.fromtimestamp(self.photo_time_unix_us / 1_000_000.0, tz=timezone.utc)
-        elif self.gps_week > 0 and self.gps_tow_ms > 0:
-            gps_epoch = datetime(1980, 1, 6, tzinfo=timezone.utc)
-            total_sec = (self.gps_week * 7 * 86400) + (self.gps_tow_ms / 1000.0) + (self.sub_ns / 1_000_000_000.0)
-            # Subtract 18 GPS leap seconds to align with UTC
-            total_sec -= 18.0
-            return datetime.fromtimestamp(gps_epoch.timestamp() + total_sec, tz=timezone.utc)
-        return None
+        """The photo time (exposure centre) in UTC; None when the frame has none (no built-in leap-second constant)."""
+        t = self.photo_time_unix_us
+        return UNIX_EPOCH + timedelta(microseconds=t) if t is not None else None
 
     @property
     def has_ppk(self) -> bool:
@@ -305,25 +361,12 @@ class BYRHeader:
             v2["sensor_exp_lines"], v2["sensor_again_code"], v2["sensor_dgain_reg"] = struct.unpack_from("<HHH", buf, 638)
             v2["top_rows_invalid"], v2["exposure_center_offset_us"] = struct.unpack_from("<Hi", buf, 650)
 
-        # Sanity check values
-        if stride_bytes == 0:
-            stride_bytes = 6084
-        if exp_us == 0 or exp_us > 10_000_000:
-            exp_us = 1000 # default 1/1000s
-        if ana_gain <= 0.0 or ana_gain > 100.0 or np.isnan(ana_gain):
-            ana_gain = 1.0
-        if dig_gain <= 0.0 or dig_gain > 100.0 or np.isnan(dig_gain):
-            dig_gain = 1.0
-        if iso_eq < 50 or iso_eq > 51200:
-            iso_eq = int(round(ana_gain * dig_gain * 100.0))
+        # The values as stored: validity is the header's (processing_problems), never a substituted default. Only the
+        # white-balance gains, nominal constants by definition (BYR_FORMAT_SPEC 2.7: 2.1 and 1.8), fall back to them.
         if wb_r <= 0.1 or wb_r > 10.0 or np.isnan(wb_r):
-            wb_r = 2.1 # IMX477 daylight red gain
+            wb_r = 2.1
         if wb_b <= 0.1 or wb_b > 10.0 or np.isnan(wb_b):
-            wb_b = 1.8 # IMX477 daylight blue gain
-        if line_len_pck == 0:
-            line_len_pck = 4056
-        if frame_len_lines == 0:
-            frame_len_lines = 3040
+            wb_b = 1.8
 
         return cls(
             magic=magic_bytes.decode("ascii"),
@@ -400,53 +443,27 @@ def unpack_raw12_unicam(raw_bytes: bytes,
     """
     Vectorized unpacker for Unicam pRCC (V4L2_PIX_FMT_SRGGB12P) packed Bayer data.
     
-    Hardware alignment:
-      Width = 4056 px (2028 pairs of pixels per row).
-      Row bytes unpadded = 2028 * 3 = 6084 bytes.
-      Raspberry Pi Unicam aligns scanlines to a 32-byte multiple:
-        (6084 + 31) & ~31 = 6112 bytes per scanline.
-      Every 3 bytes [B0, B1, B2] encode 2 pixels:
-        P0 = (B0 << 4) | (B2 & 0x0F)
-        P1 = (B1 << 4) | ((B2 >> 4) & 0x0F)
-        
+    Every 3 bytes [B0, B1, B2] encode 2 pixels:
+      P0 = (B0 << 4) | (B2 & 0x0F)
+      P1 = (B1 << 4) | ((B2 >> 4) & 0x0F)
+    The stride is the stored row length (BYR files: 6084 bytes, the node strips the DMA's padding); None means the
+    unpadded row. Nothing is inferred and no row is invented: a payload shorter than height rows raises.
+
     Returns:
       np.ndarray of shape (height, width) with dtype uint16, values in [0, 4095].
     """
     pairs_per_row = width // 2
     row_bytes_unpadded = pairs_per_row * 3 # 6084 bytes
-
-    # Determine row stride
     if stride is None:
-        unicam_stride = (row_bytes_unpadded + 31) & ~31 # e.g. 6112 for 4056 px
-        total_len = len(raw_bytes)
-        # Check if buffer has Unicam 32-byte line alignment
-        if unicam_stride > row_bytes_unpadded and (total_len // unicam_stride) >= max(1, height - 30):
-            stride = unicam_stride
-        else:
-            stride = row_bytes_unpadded
-
+        stride = row_bytes_unpadded
     if stride < row_bytes_unpadded:
         raise ValueError(f"Stride {stride} cannot be smaller than unpadded row {row_bytes_unpadded}")
+    if len(raw_bytes) < height * stride:
+        raise ValueError(f"Payload of {len(raw_bytes)} bytes holds {len(raw_bytes) // stride} of {height} rows "
+                         f"at stride {stride}; rows are never invented")
 
-    available_rows = min(height, len(raw_bytes) // stride)
-    if available_rows <= 0:
-        raise ValueError("Payload buffer too short to extract even 1 full row")
-
-    # Extract 2D array of (available_rows, stride) and trim line padding to (available_rows, row_bytes_unpadded)
-    data = np.frombuffer(raw_bytes[: available_rows * stride], dtype=np.uint8).reshape((available_rows, stride))
-    data_unpadded = data[:, :row_bytes_unpadded]
-
-    # If the buffer truncated the last few rows due to 18.5 MB payload clamp,
-    # pad cleanly by tiling the last 2 scanlines to preserve 2x2 Bayer CFA grid alignment
-    if available_rows < height:
-        full_data = np.empty((height, row_bytes_unpadded), dtype=np.uint8)
-        full_data[:available_rows] = data_unpadded
-        needed = height - available_rows
-        tile_count = (needed + 1) // 2
-        repeated = np.tile(data_unpadded[-2:], (tile_count, 1))[:needed]
-        full_data[available_rows:] = repeated
-    else:
-        full_data = data_unpadded
+    data = np.frombuffer(raw_bytes[: height * stride], dtype=np.uint8).reshape((height, stride))
+    full_data = data[:, :row_bytes_unpadded]
 
     # Reshape to (height, pairs_per_row, 3)
     data_3d = full_data.reshape((height, pairs_per_row, 3)).astype(np.uint16)
@@ -484,6 +501,25 @@ class BYRFile:
             header_buf = f.read(BYR_HEADER_SIZE_BYTES)
         return BYRHeader.from_bytes(header_buf)
 
+    def processing_problems(self) -> List[str]:
+        """The header's problems (BYRHeader.processing_problems) and the file's: its size follows from the payload
+        length (BYR_FORMAT_SPEC 4: 4096 + the payload rounded up to 4 KB). Empty when the frame can be converted."""
+        try:
+            p = self.header.processing_problems()
+        except ValueError as e:
+            return [f"unreadable header: {e}"]
+        n = self.header.payload_compressed_bytes
+        want = BYR_HEADER_SIZE_BYTES + 4096 * ((n + 4095) // 4096)
+        size = os.path.getsize(self.file_path)
+        if size != want:
+            p.append(f"file of {size} bytes; a {n}-byte payload makes {want}")
+        return p
+
+    def require_processable(self) -> None:
+        p = self.processing_problems()
+        if p:
+            raise ProcessingRefused(f"{os.path.basename(self.file_path)}: {'; '.join(p)}")
+
     def read_pixels(self) -> np.ndarray:
         if self._pixels is not None:
             return self._pixels
@@ -492,11 +528,17 @@ class BYRFile:
         with open(self.file_path, "rb") as f:
             f.seek(BYR_HEADER_SIZE_BYTES)
             if hdr.compression_codec == BYR_COMPRESSION_DPCM_RICE:
-                comp_len = hdr.payload_compressed_bytes
-                comp_payload = f.read(comp_len)
+                comp_payload = f.read(hdr.payload_compressed_bytes)
+                if len(comp_payload) != hdr.payload_compressed_bytes:
+                    raise ValueError(f"DPCM payload truncated: {len(comp_payload)} of {hdr.payload_compressed_bytes} bytes")
+                fields = DPCM_STREAM_HEADER.unpack_from(comp_payload) if len(comp_payload) >= 18 else None
+                if fields != DPCM_STREAM_FIELDS:
+                    raise ValueError(f"DPCM stream header {fields} is not {DPCM_STREAM_FIELDS}")
                 payload = decompress_dpcm_payload(comp_payload)
-            else:
+            elif hdr.compression_codec == BYR_COMPRESSION_NONE:
                 payload = f.read(BYR_RAW_PIXEL_BYTES)
+            else:
+                raise ValueError(f"codec {hdr.compression_codec} unsupported (0 RAW12, 2 DPCM-Rice)")
 
         self._pixels = unpack_raw12_unicam(payload, hdr.width, hdr.height, stride=hdr.line_stride_bytes)
         return self._pixels
@@ -515,3 +557,71 @@ class BYRFile:
 
         # Invalidate cached header
         self._header = None
+
+
+# The sortie of a file, until BYR V2 puts it in the header: from the node's file name (RP2W disk_writer.c writes
+# UUID_Role_SORTIE_SEQ.byr; the naming document's order UUID_SORTIE_POSE_SEQ is accepted too) or its SORTIE_UUID8 folder
+_SORTIE_IN_NAME = re.compile(r"^[0-9a-fA-F]{32}_(?:[A-Za-z]+_(\d{6}_\d{4})|(\d{6}_\d{4})_[A-Za-z]+)_\d{4,}\.byr$")
+_SORTIE_FOLDER = re.compile(r"^(\d{6}_\d{4})_[0-9a-fA-F]{8}$")
+
+
+def sortie_of(path: str) -> Optional[str]:
+    """The sortie ID (YYMMDD_HHMM, UTC at arming) of a node's image file, from its name or its sortie folder."""
+    m = _SORTIE_IN_NAME.match(os.path.basename(path))
+    if m:
+        return m.group(1) or m.group(2)
+    m = _SORTIE_FOLDER.match(os.path.basename(os.path.dirname(os.path.abspath(path))))
+    return m.group(1) if m else None
+
+
+@dataclass
+class RunPlan:
+    """A processing run's header pass (IMAGE_PIPELINE_ARCHITECTURE_PLAN 4; RP2W photogrammetric spec 9.3)."""
+    crop_rows: int = MIN_CROP_ROWS                              # C, one for every camera of the run
+    max_top_rows_invalid: int = 0                               # N_max over the accepted frames
+    accepted: List[str] = field(default_factory=list)
+    refused: Dict[str, str] = field(default_factory=dict)       # path -> why
+    setters: List[Tuple[str, str, int]] = field(default_factory=list)   # (path, role, top_rows_invalid) at N_max
+
+    @property
+    def output_size(self) -> Tuple[int, int]:
+        return BYR_IMAGE_WIDTH_PX, BYR_IMAGE_HEIGHT_PX - 2 * self.crop_rows
+
+    def report(self) -> List[Tuple[bool, str]]:
+        """The header pass's report as (is_warning, line): the run's crop, the frame(s) that set it (spec 9.3 3.3),
+        a warning above 6, the refused frames with their reasons."""
+        w, h = self.output_size
+        out = [(False, f"Rows cropped top/bottom    : {self.crop_rows} for all three cameras (images {w} x {h}; "
+                       f"largest top_rows_invalid {self.max_top_rows_invalid})")]
+        out += [(False, f"  set by                   : {role} {os.path.basename(f)} ({n} invalid rows)")
+                for f, role, n in self.setters[:3]]
+        if len(self.setters) > 3:
+            out.append((False, f"  set by                   : ... and {len(self.setters) - 3} more frames"))
+        if self.crop_rows > MIN_CROP_ROWS:
+            out.append((True, f"WARNING: crop {self.crop_rows} > {MIN_CROP_ROWS}: exposures longer than 1/1000 s in "
+                              f"this run; every image loses {2 * self.crop_rows} rows"))
+        if self.refused:
+            out.append((True, f"REFUSED {len(self.refused)} frame(s) (not converted):"))
+            out += [(True, f"  {os.path.basename(f)}: {why}") for f, why in self.refused.items()]
+        return out
+
+
+def plan_run(byr_files: List[str]) -> RunPlan:
+    """Header-only pass over a run: refuse what cannot be converted, then one crop for all three cameras
+    (C = max(6, N_max rounded up to even); user, 2026-11-26), so every image of the run has the same size and ODM
+    keeps one shared camera."""
+    plan = RunPlan()
+    tops = {}
+    for f in byr_files:
+        byr = BYRFile(f)
+        problems = byr.processing_problems()
+        if problems:
+            plan.refused[f] = "; ".join(problems)
+            continue
+        plan.accepted.append(f)
+        tops[f] = (byr.header.node_role, byr.header.top_rows_invalid)
+    if tops:
+        plan.max_top_rows_invalid = max(n for _, n in tops.values())
+        plan.crop_rows = max(MIN_CROP_ROWS, plan.max_top_rows_invalid + (plan.max_top_rows_invalid & 1))
+        plan.setters = [(f, role, n) for f, (role, n) in tops.items() if n == plan.max_top_rows_invalid]
+    return plan

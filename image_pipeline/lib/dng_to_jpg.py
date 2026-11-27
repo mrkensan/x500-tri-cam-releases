@@ -6,7 +6,6 @@ followed by full EXIF and GPS geotagging metadata propagation via exiftool.
 """
 
 import os
-import sys
 import subprocess
 from typing import Optional, Union
 import rawpy
@@ -92,7 +91,8 @@ def convert_dng_to_jpg(dng_path: str,
         img = ImageEnhance.Contrast(img).enhance(contrast_boost)
     img.save(output_jpg_path, "JPEG", quality=quality, subsampling=subsampling)
 
-    # Copy 100% of metadata, GPS, and timestamp tags from DNG to JPEG
+    # Copy 100% of metadata, GPS, and timestamp tags from DNG to JPEG; a JPEG without them (ODM's focal ratio, the
+    # photo time, the position) is a failed frame, not a warning
     cmd = [
         "exiftool",
         "-overwrite_original",
@@ -102,9 +102,9 @@ def convert_dng_to_jpg(dng_path: str,
         "-all:all",
         output_jpg_path
     ]
-    try:
-        subprocess.run(cmd, check=True, timeout=15.0)
-    except Exception as e:
-        print(f"Warning: Failed to copy metadata from {dng_path} to {output_jpg_path}: {e}", file=sys.stderr)
+    ret = subprocess.run(cmd, capture_output=True, text=True, timeout=15.0)
+    if ret.returncode != 0:
+        raise RuntimeError(f"exiftool could not copy the metadata from {dng_path} to {output_jpg_path}: "
+                           f"{ret.stderr.strip()}")
 
     return output_jpg_path

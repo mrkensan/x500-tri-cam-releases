@@ -5,7 +5,7 @@ describes what a Tri-Cam plan must contain, how each item is encoded (bit-exact)
 flight, and how to check your output with this kit before it reaches an aircraft. If a command or a behaviour is not
 described here, a plan must not rely on it.
 
-This guide and the kit match **Plan Loader build 5**, plan interface version 1.
+This guide and the kit match **Plan Loader build 8**, plan interface version 1.
 
 | In this kit | What it is for |
 |---|---|
@@ -31,7 +31,10 @@ mission, checks it against the rules of section 8, hands the header to the Tri-C
 holds the same header (by its fingerprint). Then it allows arming and posts `Tri-Cam: Plan 00112233 Loaded` (the
 first eight hex digits of the mission UUID), or it blocks arming and names the first problem, for example
 `PreArm: Tri-Cam: PLAN ERROR (PACING) item N`. After arming nothing is checked again; in AUTO the flight controller
-runs the mission and sends each Tri-Cam command to the Tri-Cam as it reaches it.
+runs the mission and sends each Tri-Cam command to the Tri-Cam as it reaches it. Arming can also be blocked for
+reasons outside the plan, while the Tri-Cam itself is not ready: for example `PreArm: Tri-Cam: not ready: no GNSS time`
+until the payload has GNSS time, or a camera that is not ready (`PreArm: Tri-Cam: not ready: ...`). The validator
+checks only the plan.
 
 A plan **without a header** is not a Tri-Cam plan: arming is allowed, but no survey can run (the Tri-Cam takes single
 shots only, under a stand-in identity). Survey commands in such a plan are an error (`NO_HEADER`).
@@ -234,12 +237,16 @@ Bit 0 is the least significant bit.
 
 The interval is a request: the Tri-Cam may lengthen it to what its storage sustains, and reports the value it uses.
 
+**Exposure mode 2 in this build:** the Tri-Cam accepts it and the rules treat it as described here, but it does not
+yet switch the cameras to automatic exposure: a survey started with mode 2 flies the exposure in force (the last fixed
+values, or what an AEC_Cal learned). For an exposure learned in flight, use AEC_Cal (mode 3).
+
 ### 5.2 Sensor Config word
 
 | Bits | Field | Values |
 |---|---|---|
-| 0–8 | `exposure_lines` | 0 = no change; 1…362 sensor lines (one line = 27.6345238 µs, about 1/36,200 s to 1/100 s) |
-| 9–14 | `iso_step` | 0 = no change; 2…44: ISO = 50 × step (100…2200) |
+| 0–8 | `exposure_lines` | 0 = no change; 1…72 sensor lines (one line = 27.6345238 µs, about 1/36,200 s to 1/500 s) |
+| 9–14 | `iso_step` | 0 = no change; 2…20: ISO = 50 × step (100…1000) |
 | 15 | `bounds` | 0 = fixed values; 1 = AEC bounds (exposure = the longest allowed, ISO = the highest allowed) |
 | 16–17 | `channel` | camera 0 ObliqueRt, 1 Nadir, 2 ObliqueFwd; 3 = all cameras |
 | 18–23 | check | 6-bit CRC (5.3) |
@@ -274,7 +281,7 @@ word = data | (check << nbits)
 * Interval: n = round((seconds − 0.5) / 0.014); the interval is then 0.5 + 0.014 × n (1.5 s gives n = 71, 1.494 s).
 * Exposure: lines = round(µs / 27.6345238); for a shutter of 1/d s, lines = round(10⁶ / d / 27.6345238) (1/1000 s
   gives 36 lines, 1/2000 s 18).
-* ISO: step = ISO / 50, ISO a multiple of 50 from 100 to 2200 (ISO 400 gives 8).
+* ISO: step = ISO / 50, ISO a multiple of 50 from 100 to 1000 (ISO 400 gives 8).
 
 `vectors/encoder_vectors.json` holds these conversions and words with their fields, to test your encoder against.
 
@@ -306,9 +313,13 @@ From this follow the rules a generator applies:
   next Start. Its frame count is the word's `aec_cal_frames`, or 8 for 0. If a Pause follows its Start with only delays between them, the validator
   warns when the delays do not cover the frames (`CAL_SHORT`). The default of 8 frames and the minimum of 4 are
   provisional.
-* **After an exposure change** the cameras need two frames to apply it; the Tri-Cam spends them itself (two discarded
-  triggers) before the next Start. A single shot within about a second of a change may still show the old setting;
-  every image file records the exposure actually used.
+* **After an exposure change** the Tri-Cam applies it to every camera, and a Start or a single shot waits until each
+  camera has confirmed it (at most 5 s; a survey that starts without every confirmation says `Tri-Cam: Started before
+  settings confirmed`), so the first image carries the new setting; every image file records the exposure actually
+  used.
+* **With a plan loaded, the plan's settings fly:** until arming, the ground station's settings commands are refused
+  (`Tri-Cam: <Name> refused (PLAN_LOADED)`); after arming, while Idle, a ground station's setting applies and the
+  Tri-Cam warns once (`Tri-Cam: Plan config overridden by GCS`).
 
 The survey also ends by itself (→ Ended) when the pilot leaves AUTO after a Start, on a return flight mode (RTL, LAND,
 SMART_RTL and their Plane and Rover equivalents) and at touchdown, each once it has held for more than 2 seconds, and
@@ -326,8 +337,8 @@ ends its survey itself (section 3).
 | Pacing (`#112` p1) | 0.1 s after every Tri-Cam command; 0.25 s between two `#2000` |
 | Interval | code n = 0…250: 0.500 + 0.014 × n s (0.500…4.000 s) |
 | Adaptive maximum | m = 0…15: base × (1 + m/15), 100 %…200 % of the interval |
-| Exposure | 1…362 sensor lines, one line = 27.6345238 µs (362 lines ≈ 1/100 s, the slowest shutter allowed); 0 = no change |
-| ISO | step 2…44: ISO = 50 × step (100…2200); 0 = no change |
+| Exposure | 1…72 sensor lines, one line = 27.6345238 µs (72 lines ≈ 1/500 s, the slowest shutter allowed); 0 = no change |
+| ISO | step 2…20: ISO = 50 × step (100…1000, the highest ISO allowed); 0 = no change |
 | AEC_Cal frames | 0 = the default (8), otherwise at least 4 (and at most 15); at least 4 frames are needed to keep what it learned |
 | Cameras (Sensor word) | 0 ObliqueRt, 1 Nadir, 2 ObliqueFwd, 3 all |
 | Without a Series word | interval code 36 (1.004 s), fixed cadence, adaptive maximum 15, exposure mode 1 (fixed), uncompressed, AEC_Cal frames 0 (the default) |
@@ -337,6 +348,9 @@ ends its survey itself (section 3).
 
 Without a header no survey runs. With a header but no Series stanza and no Series word, a survey runs with the
 settings of the row "Without a Series word"; without a Sensor word each camera keeps its current exposure.
+
+The exposure and ISO limits are the platform's current ones and **may still change** with further characterization
+of the sensor: take them from this section, the vectors or the validator, never from an earlier copy of the kit.
 
 ## 8. The rules the aircraft checks
 
@@ -428,7 +442,7 @@ JSON output carries the same; for `test_plans/10_missing_112_between_commands.pl
 ```json
 {
   "file": "my.plan",
-  "plan_loader_build": 5,
+  "plan_loader_build": 8,
   "result": "FAILED",
   "errors": 1,
   "warnings": 0,

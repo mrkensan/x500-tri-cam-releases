@@ -8,25 +8,24 @@ This repository hosts pre-compiled production firmware binaries, kernel boot con
 
 ## Distributed artifacts
 
-These are repository artifact pointers, not certification of the reconciled
-2026-11-07 interfaces. The complete BYR V2, SDAT and mailbox contracts
-require coordinated implementation/releases; see
-[implementation status](../Tri-Cam%20Module/IMPLEMENTATION_STATUS.md).
+**Current release: `Release_261127` (2026-11-27): KB2040 r453, RP2W r217 and Image Pipeline r20, together.** Read
+**[RELEASE_261127.md](RELEASE_261127.md)** first: installing, what changes for the operator, the texts you may see,
+known limits and rolling back.
 
 | Subsystem | Target Hardware | Current Release | Key Capabilities |
 |---|---|---|---|
-| **[RP2W](rp2w/)** | 3× Raspberry Pi Zero 2W | `r99` (test release) | Steady SD write speed (free space trimmed at boot), boot state on the INT line, the camera after a warm restart; cameras powered down at shutdown. Use with KB2040 r201. Rollback: `r93`, `r91`, `r86`, `r64` |
-| **[KB2040](kb2040/)** | Adafruit KB2040 (RP2040) | `r201` (test release) | Each node's boot state from its INT line ("no boot (SD card?)" within seconds), arming blocked while a camera channel is not ready (deliberate override), Plan Loader build 4. Use with RP2W r99. Rollback: `r192` with RP2W r93 |
-| **[Image Pipeline](image_pipeline/)** | Host Workstation (Linux/macOS/Win) | `r4` | Reads the test release's (RP2W r86) image files: offload by mission and sortie, RAW12/DPCM -> DNG v1.4 & JPEG. Rollback: `r2` |
+| **[RP2W](rp2w/)** | 3× Raspberry Pi Zero 2W | `r217` | The cameras start once the Tri-Cam has GNSS time; the photo time with its milliseconds; each camera confirms a new exposure; the lens cap check on the pad; the nodes halt by themselves after a flight. Use with KB2040 r453. Rollback: `r99` with KB2040 r201 |
+| **[KB2040](kb2040/)** | Adafruit KB2040 (RP2040) | `r453` | GNSS time required before arming (red, green, blue while it waits); the automatic halt after a flight (solid blue: safe to eject); exposure limits 1/500 s and ISO 1000; the lens cap check; Plan Loader build 8. Use with RP2W r217. Rollback: `r201` with RP2W r99 |
+| **[Image Pipeline](image_pipeline/)** | Host Workstation (Linux x86_64) | `r20` | Reads this release's image files (RP2W r217): offload by mission and sortie, RAW12/DPCM -> DNG v1.4 & JPEG, one crop for all three cameras, the EXIF ODM needs for its focal ratio; frames missing their sensor metadata are refused and listed in pipeline_run.json. Rollback: `r4` |
 
-**Milepost 2026-11-20 (KB2040 r299 + RP2W r133, mailbox v2): bench only, not for the field.** Recorded in the release
-notes; the earlier milepost KB2040 r280 + RP2W r125 (2026-11-19) stays beside it. `latest` still points to the test
-release below. Do not install either milepost on a test aircraft.
+**Get each release into a folder of its own**, so that the previous one stays intact as your rollback:
 
-**Test release 2026-11-14 (since 2026-11-16: KB2040 r201, RP2W r99):** read **[TEST_RELEASE_2026-11-14.md](TEST_RELEASE_2026-11-14.md)**
-first: installing, plans (the sample plan and `tricam_plan_check.py stamp` / `validate` in
-[`plan_development/`](plan_development/)), exposure behaviour, known limits and what is verified. Plans that use
-Tri-Cam commands now need the Tri-Cam header; the flight controller's Plan Loader is installed by the Tri-Cam itself.
+```bash
+git clone --branch Release_261127 git@github.com:mrkensan/x500-tri-cam-releases.git Release_261127
+```
+
+(over HTTPS: `https://github.com/mrkensan/x500-tri-cam-releases.git`). The previous test release's notes:
+[TEST_RELEASE_2026-11-14.md](TEST_RELEASE_2026-11-14.md) (KB2040 r201, RP2W r99, Image Pipeline r4).
 
 **Plans: [`plan_development/`](plan_development/)** is the plan development kit, for plan authors and developers of
 plan-generating tools: the [Plan Development Guide](plan_development/PLAN_DEVELOPMENT_GUIDE.md), the validator
